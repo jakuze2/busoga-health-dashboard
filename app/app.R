@@ -50,7 +50,9 @@ ui <- page_navbar(
     nav_panel(tagList(nav_icon("virus"), "Epidemic alerts"), value = "epidemic", epidemic_ui("epidemic")),
     nav_panel(tagList(nav_icon("cloud-sun-rain"), "Climate & environment"), value = "climate", climate_ui("climate")),
     nav_panel(tagList(nav_icon("chart-area"), "Forecast"), value = "forecast", forecast_ui("forecast"))),
-  nav_panel(tagList(nav_icon("wand-magic-sparkles"), "AI insights"), value = "xai", xai_ui("xai")),
+  nav_menu(tagList(nav_icon("wand-magic-sparkles"), "AI"),
+    nav_panel(tagList(nav_icon("wand-magic-sparkles"), "AI insights: what drives the numbers"), value = "xai", xai_ui("xai")),
+    nav_panel(tagList(nav_icon("robot"), "AI situation report (experimental)"), value = "ai", ai_ui("ai"))),
   nav_menu(tagList(nav_icon("map-location-dot"), "Busoga profile"),
     nav_panel(tagList(nav_icon("star"), "Busoga in focus: people, places and health"), value = "story", story_ui("story")),
     nav_panel(tagList(nav_icon("people-group"), "People: population, age and schools"), value = "population", population_ui("population")),
@@ -88,6 +90,7 @@ server <- function(input, output, session) {
   climate_server("climate")
   forecast_server("forecast")
   xai_server("xai")
+  ai_server("ai")
   population_server("population")
   region_server("region")
   dq_server("dq")
