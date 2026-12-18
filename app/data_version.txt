@@ -1,1 +1,1 @@
-Data refreshed 2026-12-16T16:05Z (monthly)
+Data refreshed 2026-12-18T17:22Z (epidemic alerts recomputed)
