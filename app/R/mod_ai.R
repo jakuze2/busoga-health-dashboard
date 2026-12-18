@@ -92,23 +92,24 @@ AI_SYSTEM <- paste(
   "Your output supports, and never replaces, IDSR reporting and the judgement of the District Health Officer.",
   "Write in plain English for a busy District Health Officer.")
 
-ai_call <- function(user, max_tokens = 6000) {
+ai_call <- function(user, max_tokens = 16000) {
   h <- curl::new_handle()
   curl::handle_setheaders(h, "x-api-key" = AI_KEY, "anthropic-version" = "2023-06-01", "content-type" = "application/json")
   body <- jsonlite::toJSON(list(model = AI_MODEL, max_tokens = max_tokens, system = AI_SYSTEM,
                                 messages = list(list(role = "user", content = user))), auto_unbox = TRUE)
-  curl::handle_setopt(h, postfields = as.character(body), timeout = 120)
+  curl::handle_setopt(h, postfields = as.character(body), timeout = 300)
   r <- curl::curl_fetch_memory("https://api.anthropic.com/v1/messages", handle = h)
   b <- jsonlite::fromJSON(rawToChar(r$content), simplifyVector = FALSE)
   if (r$status_code >= 300) stop(b$error$message %||% paste("HTTP", r$status_code))
   txt <- paste(vapply(b$content, function(x) if (identical(x$type, "text")) x$text else "", ""), collapse = "")
   if (!nzchar(trimws(txt))) stop(sprintf("Claude returned no text (stop reason: %s; blocks: %s)",
     b$stop_reason %||% "unknown", paste(vapply(b$content, function(x) x$type %||% "?", ""), collapse = ", ")))
+  if (identical(b$stop_reason, "max_tokens")) txt <- paste0(txt, "\n\n*(Claude's answer was cut short; try again.)*")
   txt
 }
 
 ai_report_prompt <- function(ctx) paste0(ctx$text, "\n\n",
-  "Write a situation report of at most one page with these headings:\n",
+  "Write a situation report of at most 450 words (short bullets, no repetition) with these headings:\n",
   "1. Headline (two sentences)\n2. Outbreak signals this week (official alerts first, then your own observations, labelled)\n",
   "3. Next four weeks\n4. Maternal, newborn and child health (last 3 months)\n5. Data caveats\n",
   "6. Suggested actions for the district health team in the next 7 days\n\n",
@@ -218,7 +219,7 @@ ai_server <- function(id) moduleServer(id, function(input, output, session) {
     if (!allowed()) return()
     calls(calls() + 1L)
     answer(withProgress(message = "Claude is thinking...",
-      safe_call(paste0(ctx()$text, "\n\nQUESTION: ", input$q, "\nAnswer in at most 200 words, quoting the figures you use."), max_tokens = 3000)))
+      safe_call(paste0(ctx()$text, "\n\nQUESTION: ", input$q, "\nAnswer in at most 200 words, quoting the figures you use."), max_tokens = 8000)))
   })
   output$answer <- renderUI({ req(answer()); div(class = "ai-report", HTML(commonmark::markdown_html(answer()))) })
 })
