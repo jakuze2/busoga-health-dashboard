@@ -79,7 +79,7 @@ ai_context <- function(area, week) {
     "WEEKLY REPORTING COMPLETENESS (% of expected 033B reports received):\n", if (!is.null(rp)) ai_csv(rp) else "not available", "\n\n",
     "MONTHLY INDICATORS (HMIS 105/108), ", fmt_month(from), " to ", fmt_month(to), " compared with the same months a year earlier:\n",
     ai_csv(mon))
-  list(text = text, official = official, name = name)
+  list(text = text, official = official, name = name, weekly = w, week = week, fc = fc, rp = rp, dist = dist)
 }
 
 # ---- Claude API ----------------------------------------------------------------------------
@@ -113,16 +113,101 @@ ai_report_prompt <- function(ctx) paste0(ctx$text, "\n\n",
   "1. Headline (two sentences)\n2. Outbreak signals this week (official alerts first, then your own observations, labelled)\n",
   "3. Next four weeks\n4. Maternal, newborn and child health (last 3 months)\n5. Data caveats\n",
   "6. Suggested actions for the district health team in the next 7 days\n\n",
-  "Finally, at the very end, a fenced ```json block listing every disease you described as an outbreak signal this week: ",
-  "[{\"disease\": \"<name exactly as in the data>\", \"basis\": \"official\" or \"observation\"}].")
+  "Finally, at the very end, one fenced ```json block of this form:\n",
+  "{\"overall\": \"high\" or \"moderate\" or \"low\" (concern for the coming week),\n",
+  " \"brief\": [three sentences of at most 25 words each for a manager with no health training: what is happening, ",
+  "how sure we can be, and the one thing to do first. No abbreviations or jargon],\n",
+  " \"signals\": [{\"disease\": \"<name exactly as in the data>\", \"basis\": \"official\" or \"observation\"}] for every disease ",
+  "you described as an outbreak signal this week}.")
 
-ai_signals <- function(txt) {
+ai_json <- function(txt) {
   m <- regmatches(txt, regexpr("```json\\s*[\\s\\S]*?```", txt, perl = TRUE))
-  out <- if (length(m)) tryCatch(jsonlite::fromJSON(sub("```$", "", sub("^```json\\s*", "", m))), error = function(e) NULL)
+  if (length(m)) tryCatch(jsonlite::fromJSON(sub("```$", "", sub("^```json\\s*", "", m))), error = function(e) NULL)
+}
+ai_signals <- function(txt) {
+  out <- ai_json(txt); if (is.list(out) && !is.data.frame(out)) out <- out$signals
   if (is.data.frame(out) && all(c("disease", "basis") %in% names(out))) as.data.table(out)[, .(disease, basis)]
   else data.table(disease = character(), basis = character())
 }
-ai_strip <- function(txt) sub("```json\\s*[\\s\\S]*?```\\s*$", "", txt, perl = TRUE)
+ai_brief <- function(txt) {
+  out <- ai_json(txt)
+  if (is.list(out) && !is.data.frame(out) && length(out$brief)) list(overall = tolower(out$overall %||% ""), brief = unlist(out$brief))
+}
+ai_strip <- function(txt) gsub("```json\\s*[\\s\\S]*?```", "", txt, perl = TRUE)
+
+# ---- visuals built from the dashboard's own numbers (no API call) ---------------------------------
+AI_COL <- c("Epidemic threshold" = "#d03b3b", "Alert threshold" = "#ec835a", "Notifiable case" = "#6a3fa0", "Normal" = "#0ca30c")
+AI_PLAIN <- c("Epidemic threshold" = "Outbreak level", "Alert threshold" = "Above normal", "Notifiable case" = "Must be investigated")
+
+ai_spark <- function(y, thr = NA, col = "#201B6D", w = 150, h = 40) {
+  y <- as.numeric(y); top <- max(c(y, thr), 1, na.rm = TRUE) * 1.1
+  x <- seq(4, w - 4, length.out = length(y)); yy <- h - 4 - (h - 8) * y / top
+  pts <- paste(sprintf("%.1f,%.1f", x, yy), collapse = " ")
+  thr_line <- if (!is.na(thr) && thr > 0) sprintf('<line x1="0" x2="%d" y1="%.1f" y2="%.1f" stroke="#999" stroke-dasharray="3,3"/>', w, h - 4 - (h - 8) * thr / top, h - 4 - (h - 8) * thr / top) else ""
+  HTML(sprintf('<svg width="%d" height="%d" viewBox="0 0 %d %d">%s<polyline points="%s" fill="none" stroke="%s" stroke-width="2.2"/><circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/></svg>',
+               w, h, w, h, thr_line, pts, col, x[length(x)], yy[length(yy)], col))
+}
+
+ai_glance <- function(c0) {
+  w <- c0$weekly; wk <- c0$week; off <- c0$official
+  n_epi <- sum(off$status == "Epidemic threshold"); n_not <- sum(off$status == "Notifiable case")
+  rep_pc <- if (!is.null(c0$rp)) c0$rp$this_week else NA
+  rep_col <- if (is.na(rep_pc)) "#888" else if (rep_pc < 70) "#d03b3b" else if (rep_pc < 85) "#fab219" else "#0ca30c"
+  likely <- if (nrow(c0$fc)) c0$fc[max_prob >= 70] else c0$fc
+  tile <- function(v, lab, sub, col) div(class = "aig-tile", style = sprintf("border-top:5px solid %s", col),
+    div(class = "aig-v", style = sprintf("color:%s", col), v), div(class = "aig-l", lab), div(class = "aig-s", sub))
+  tiles <- div(class = "aig-tiles",
+    tile(nrow(off), "Official alerts this week", "diseases above their usual level or needing investigation", if (nrow(off)) "#d03b3b" else "#0ca30c"),
+    tile(n_epi, "At outbreak level", "well above the usual number for this time of year", if (n_epi) "#d03b3b" else "#0ca30c"),
+    tile(n_not, "Cases to investigate now", "diseases where a single case must be followed up", if (n_not) "#6a3fa0" else "#0ca30c"),
+    tile(if (is.na(rep_pc)) "n/a" else paste0(rep_pc, "%"), "Health facility reports received", "below 80% means counts are probably too low", rep_col))
+
+  ord <- c("Epidemic threshold", "Alert threshold", "Notifiable case")
+  off <- off[order(match(status, ord), -cases)]
+  cards <- lapply(seq_len(nrow(off)), function(i) {
+    d <- off$disease[i]; st <- off$status[i]; col <- AI_COL[[st]]
+    s <- w[disease == d][order(week_start)]
+    thr <- s[week_start == wk, alert_thr]; thr <- if (length(thr)) thr[1] else NA
+    where <- if (!is.null(c0$dist) && nrow(c0$dist)) { x <- c0$dist[disease == d][order(-cases)]; if (nrow(x)) paste(head(x$district, 3), collapse = ", ") }
+    div(class = "aig-card", style = sprintf("border-left:6px solid %s", col),
+      div(class = "aig-row",
+        div(div(class = "aig-d", d),
+            span(class = "aig-pill", style = sprintf("background:%s", col), AI_PLAIN[[st]])),
+        div(class = "aig-n", format(off$cases[i], big.mark = ","), div(class = "aig-nl", "cases this week"))),
+      div(class = "aig-row aig-low", ai_spark(s$cases, if (st == "Notifiable case") NA else thr, col),
+          div(class = "aig-sub", "last 8 weeks", if (!is.null(where)) tagList(br(), strong("Most in: "), where))))
+  })
+
+  fc <- c0$fc
+  bars <- if (nrow(fc)) lapply(seq_len(min(8, nrow(fc))), function(i) {
+    p <- fc$max_prob[i]; col <- if (p >= 80) "#d03b3b" else if (p >= 50) "#ec835a" else "#fab219"
+    div(class = "aig-bar", div(class = "aig-bl", fc$disease[i]),
+        div(class = "aig-bt", div(style = sprintf("width:%d%%;background:%s", p, col))), div(class = "aig-bp", paste0(p, "%")))
+  })
+
+  tagList(
+    tags$style(HTML("
+      .aig-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}
+      .aig-tile{background:#fff;border-radius:10px;padding:12px 14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+      .aig-v{font-size:2.1rem;font-weight:800;line-height:1}.aig-l{font-weight:700;margin-top:4px}.aig-s{font-size:.8rem;color:#666}
+      .aig-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+      .aig-card{background:#fff;border-radius:8px;padding:10px 12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+      .aig-row{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}.aig-low{align-items:center;margin-top:6px}
+      .aig-d{font-weight:700}.aig-pill{display:inline-block;color:#fff;border-radius:10px;padding:1px 8px;font-size:.75rem;margin-top:3px}
+      .aig-n{font-size:1.6rem;font-weight:800;text-align:right;line-height:1}.aig-nl{font-size:.7rem;font-weight:400;color:#666}
+      .aig-sub{font-size:.75rem;color:#555;flex:1}
+      .aig-bar{display:flex;align-items:center;gap:8px;margin:4px 0}.aig-bl{width:42%;font-size:.85rem}
+      .aig-bt{flex:1;background:#eee;border-radius:4px;height:14px}.aig-bt div{height:14px;border-radius:4px}.aig-bp{width:44px;font-weight:700;text-align:right}
+      .aig-brief{border-radius:10px;padding:14px 16px;margin:12px 0;color:#fff}
+      .aig-brief h4{margin:0 0 6px;font-weight:800}.aig-brief li{margin-bottom:4px;font-size:1.02rem}
+      .ai-report details summary{cursor:pointer;font-weight:700;color:#201B6D;margin:8px 0}")),
+    tiles,
+    layout_columns(col_widths = c(8, 4),
+      div(h5("This week's alerts"), if (length(cards)) div(class = "aig-cards", cards) else p("No official alerts this week."),
+          p(class = "small text-muted", "Dashed line: the level above which cases count as more than usual for this time of year.")),
+      div(h5("Chance of rising above normal in the next 4 weeks"), if (length(bars)) bars else p("No disease is forecast to rise."),
+          p(class = "small text-muted", "From the dashboard's forecast model."))))
+}
 
 ai_check <- function(official, claude, known) {
   off <- unique(official$disease); cl <- unique(claude$disease)
@@ -147,8 +232,9 @@ ai_ui <- function(id) {
       selectInput(ns("area"), "Area", areas, width = "260px"),
       selectInput(ns("week"), "Week", setNames(as.character(weeks), fmt_week(weeks)), width = "260px"),
       passwordInput(ns("pw"), "Access code", width = "180px")),
+    card(card_header("This week at a glance"), card_body(uiOutput(ns("glance")))),
     layout_columns(col_widths = c(8, 4),
-      card(full_screen = TRUE, card_header("Draft situation report"),
+      card(full_screen = TRUE, card_header("Claude's situation report"),
            card_body(actionButton(ns("go"), "Draft report", icon = icon("wand-magic-sparkles"), class = "btn-primary", width = "200px"),
                      uiOutput(ns("report")))),
       card(card_header("Check against the dashboard's alerts"),
@@ -190,9 +276,18 @@ ai_server <- function(id) moduleServer(id, function(input, output, session) {
     report(txt)
   })
 
+  output$glance <- renderUI(ai_glance(ctx()))
+
   output$report <- renderUI({
     req(report())
-    div(class = "ai-report", HTML(commonmark::markdown_html(ai_strip(report()))))
+    b <- ai_brief(report())
+    col <- switch(b$overall %||% "", high = "#d03b3b", moderate = "#e07b00", low = "#0ca30c", "#201B6D")
+    lab <- switch(b$overall %||% "", high = "High concern", moderate = "Moderate concern", low = "Low concern", "Summary")
+    div(class = "ai-report",
+      if (!is.null(b)) div(class = "aig-brief", style = sprintf("background:%s", col),
+        h4(icon("circle-info"), " In plain words · ", lab), tags$ul(lapply(b$brief, tags$li))),
+      tags$details(open = NA, tags$summary("Full report for the district health team"),
+        HTML(commonmark::markdown_html(ai_strip(report())))))
   })
 
   output$check <- renderUI({
