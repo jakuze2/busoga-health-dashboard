@@ -29,6 +29,16 @@ v[, week_start := iso_monday(year, week)]
 
 fac <- ou[level == 6, .(ou = uid, l5 = uid_l5, l4 = uid_l4, l3 = uid_l3)]
 v <- merge(v, fac, by = "ou")
+
+# ---- implausible facility counts (data-entry errors, e.g. 151 typed as 151151151) ----------
+# A facility-week is excluded when it is more than 20 times the facility's usual week for that
+# disease (median of its non-zero weeks, at least 10) and above 1,000. Excluded rows are listed
+# in app/data/epi_outliers.rds so they can be reported back to the district for correction.
+v[, usual := { z <- cases[cases > 0]; max(10, if (length(z)) median(z) else 0) }, by = .(ou, disease)]
+out <- v[cases > 1000 & cases > 20 * usual]
+if (nrow(out)) log_msg("excluded %d implausible facility-week counts (largest %s)", nrow(out), format(max(out$cases), big.mark = ","))
+saveRDS(out[, .(uid = ou, disease, week_start, cases_reported = cases, usual_week = usual)], "app/data/epi_outliers.rds")
+v <- v[!(cases > 1000 & cases > 20 * usual)][, usual := NULL]
 agg <- function(key, lvl) { x <- v[, .(cases = sum(cases), deaths = sum(deaths)), by = c(key, "disease", "kind", "year", "week", "week_start")]
   setnames(x, key, "uid"); x[, level := lvl]; x }
 ew <- rbind(v[, .(uid = ou, disease, kind, year, week, week_start, cases, deaths, level = "facility")],
